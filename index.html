@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Architecture Design for Scale | Digital Heroes</title>
+    <meta name="description" content="Architecture design document for scaling an auditing service to 10,000 daily audits and 500 concurrent bursts.">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;600;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+    <script src="https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.min.js"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+</head>
+<body class="dark-theme">
+    <div class="background-effects">
+        <div class="glow-orb orb-1"></div>
+        <div class="glow-orb orb-2"></div>
+        <div class="glow-orb orb-3"></div>
+    </div>
+
+    <header class="glass-header">
+        <div class="header-container">
+            <h1 class="logo-text">Scale<span class="highlight">Arch</span></h1>
+            <nav>
+                <ul class="nav-links">
+                    <li><a href="#architecture">Architecture</a></li>
+                    <li><a href="#decisions">Decisions</a></li>
+                    <li><a href="#failures">Failure Modes</a></li>
+                    <li><a href="#observability">Observability</a></li>
+                </ul>
+            </nav>
+        </div>
+    </header>
+
+    <main class="container">
+        <section class="hero slide-up">
+            <div class="badge">System Design</div>
+            <h1 class="hero-title">Designing for <span class="text-gradient">Scale & Resilience</span></h1>
+            <p class="hero-subtitle">An elegant, scalable architecture to handle 10,000 audits per day with bursts of 500 concurrent requests, ensuring high availability and customer SLAs.</p>
+        </section>
+
+        <section id="architecture" class="glass-card fade-in">
+            <div class="card-header">
+                <i data-lucide="network"></i>
+                <h2>Architecture & Data Flow</h2>
+            </div>
+            
+            <div class="grid-layout">
+                <div class="content-block">
+                    <h3>Components & State Location</h3>
+                    <ul class="feature-list">
+                        <li><strong>API Gateway & Load Balancer:</strong> Distributes traffic and handles rate limiting.</li>
+                        <li><strong>Stateless API Servers:</strong> Fast, event-driven servers to ingest requests and serve cached data.</li>
+                        <li><strong>Worker Nodes:</strong> Asynchronously process audits from the queue to prevent API blocking.</li>
+                        <li><strong>Primary Database (State):</strong> PostgreSQL holds all persistent, transactional state.</li>
+                        <li><strong>Distributed Cache:</strong> Redis manages transient state, rate limits, and caching for fast SLA response times.</li>
+                    </ul>
+
+                    <h3>Queueing Strategy</h3>
+                    <p>An <strong>asynchronous worker pattern</strong> is utilized. The API immediately validates incoming audit requests and drops them into a Message Queue (SQS), returning a <code>202 Accepted</code> response to the client. This decouples ingestion from processing, effortlessly absorbing bursts of 500 concurrent requests without impacting the SLA.</p>
+                </div>
+                
+                <div class="diagram-container">
+                    <div class="mermaid">
+                        graph TD
+                            Client[Client Applications] -->|HTTPS| WAF[Load Balancer / WAF]
+                            WAF --> API[API Servers]
+                            API -->|Publish Audit Task| MQ[Message Queue - SQS]
+                            API -.->|Read/Write Cache| Cache[(Redis Cache)]
+                            MQ -->|Consume| Workers[Worker Nodes]
+                            Workers -->|Persist Audit Data| DB[(PostgreSQL Database)]
+                            DB -.->|Replication| DBReplica[(PostgreSQL Read Replica)]
+                            API -.->|Query Status| DBReplica
+                            
+                            classDef default fill:#1e1e2f,stroke:#4a4a75,stroke-width:2px,color:#fff;
+                            classDef storage fill:#2a2a4a,stroke:#7b61ff,stroke-width:2px,color:#fff;
+                            class DB,DBReplica,Cache storage;
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section id="decisions" class="glass-card fade-in">
+            <div class="card-header">
+                <i data-lucide="check-circle"></i>
+                <h2>Technology Decision Record</h2>
+            </div>
+            <div class="decision-grid">
+                <div class="decision-card">
+                    <div class="decision-header">
+                        <h3>API Runtime</h3>
+                        <span class="choice">Node.js</span>
+                    </div>
+                    <p class="justification">Chosen for its event-driven, non-blocking I/O model which is highly efficient for high-concurrency I/O bound tasks (like handling 500 concurrent requests).</p>
+                    <div class="rejected">
+                        <i data-lucide="x"></i>
+                        <span><strong>Rejected:</strong> Python/Django (Synchronous nature requires more resources for high concurrency bursts).</span>
+                    </div>
+                </div>
+
+                <div class="decision-card">
+                    <div class="decision-header">
+                        <h3>Database</h3>
+                        <span class="choice">PostgreSQL</span>
+                    </div>
+                    <p class="justification">Chosen for strict ACID compliance, relational integrity, and advanced JSONB support. Financial/Audit records require rock-solid consistency.</p>
+                    <div class="rejected">
+                        <i data-lucide="x"></i>
+                        <span><strong>Rejected:</strong> MongoDB (NoSQL lacks native relational integrity for complex audit reporting).</span>
+                    </div>
+                </div>
+
+                <div class="decision-card">
+                    <div class="decision-header">
+                        <h3>Message Queue</h3>
+                        <span class="choice">Amazon SQS</span>
+                    </div>
+                    <p class="justification">A fully managed service that effortlessly scales to absorb traffic bursts without the operational overhead of managing clustered brokers.</p>
+                    <div class="rejected">
+                        <i data-lucide="x"></i>
+                        <span><strong>Rejected:</strong> Apache Kafka (Overkill for 10k/day volume; unnecessary operational complexity).</span>
+                    </div>
+                </div>
+
+                <div class="decision-card">
+                    <div class="decision-header">
+                        <h3>Caching</h3>
+                        <span class="choice">Redis</span>
+                    </div>
+                    <p class="justification">Provides rich data structures, perfect for both caching audit status queries (to meet SLA) and implementing robust rate limiting.</p>
+                    <div class="rejected">
+                        <i data-lucide="x"></i>
+                        <span><strong>Rejected:</strong> Memcached (Lacks advanced data types and persistence features).</span>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section id="failures" class="glass-card fade-in">
+            <div class="card-header">
+                <i data-lucide="alert-triangle"></i>
+                <h2>Failure Mode Analysis</h2>
+            </div>
+            <div class="timeline">
+                <div class="timeline-item">
+                    <div class="timeline-icon warning">1</div>
+                    <div class="timeline-content">
+                        <h3>Database Connection Exhaustion</h3>
+                        <p class="mode"><strong>Failure:</strong> Bursts of worker nodes scaling up to drain the queue exhaust PostgreSQL's connection limits, causing write failures.</p>
+                        <p class="mitigation"><strong>Mitigation:</strong> Implement PgBouncer for connection pooling to multiplex thousands of client connections onto a small number of DB connections. Decouple ingestion from DB writes using the queue.</p>
+                    </div>
+                </div>
+                <div class="timeline-item">
+                    <div class="timeline-icon danger">2</div>
+                    <div class="timeline-content">
+                        <h3>Worker Node / Queue Backup</h3>
+                        <p class="mode"><strong>Failure:</strong> Worker nodes crash or process slowly due to complex audit logic, causing the SQS queue to grow indefinitely.</p>
+                        <p class="mitigation"><strong>Mitigation:</strong> Configure Horizontal Pod Autoscaling (HPA) targeting queue depth metrics. Implement Dead Letter Queues (DLQ) for poisoned messages that repeatedly fail processing.</p>
+                    </div>
+                </div>
+                <div class="timeline-item">
+                    <div class="timeline-icon info">3</div>
+                    <div class="timeline-content">
+                        <h3>DDoS / API Overload</h3>
+                        <p class="mode"><strong>Failure:</strong> Malicious actors send traffic vastly exceeding the 500 concurrent burst limit, degrading performance for legitimate clients.</p>
+                        <p class="mitigation"><strong>Mitigation:</strong> Deploy a Web Application Firewall (WAF) at the edge. Implement strict sliding-window rate limiting per API key/IP at the API Gateway using Redis.</p>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section id="observability" class="glass-card fade-in">
+            <div class="card-header">
+                <i data-lucide="activity"></i>
+                <h2>Observability & Rollback Plan</h2>
+            </div>
+            <div class="grid-layout cols-2">
+                <div class="obs-card">
+                    <div class="icon-wrapper blue"><i data-lucide="eye"></i></div>
+                    <h3>Monitoring & Alerting</h3>
+                    <ul class="feature-list small">
+                        <li><strong>Metrics:</strong> Monitor API P95/P99 latency, SQS Queue Depth (Age of oldest message), and DB CPU/Connections.</li>
+                        <li><strong>Distributed Tracing:</strong> Inject a <code>trace_id</code> at the gateway, passing it through the queue to the worker for end-to-end visibility.</li>
+                        <li><strong>Alerts:</strong> PagerDuty triggers if SLA latency is breached for > 2 mins, Error rate > 1%, or Queue depth > 1000.</li>
+                    </ul>
+                </div>
+                <div class="obs-card">
+                    <div class="icon-wrapper purple"><i data-lucide="history"></i></div>
+                    <h3>Rollback Plan</h3>
+                    <ul class="feature-list small">
+                        <li><strong>Strategy:</strong> Blue/Green deployments for zero-downtime releases.</li>
+                        <li><strong>Execution:</strong> Route 5% of traffic to the Green environment (Canary). Monitor error rates and latency.</li>
+                        <li><strong>Rollback:</strong> If anomalies are detected, instantaneously flip the load balancer routing rules back to the Blue environment.</li>
+                        <li><strong>Database:</strong> Ensure all schema migrations are backward compatible.</li>
+                    </ul>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <footer class="glass-footer">
+        <p>Built for Digital Heroes Training Task</p>
+        <a href="https://digitalheroesco.com" target="_blank" rel="noopener noreferrer" class="footer-link">digitalheroesco.com</a>
+    </footer>
+
+    <script src="app.js"></script>
+</body>
+</html>
